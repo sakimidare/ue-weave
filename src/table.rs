@@ -6,10 +6,11 @@ pub fn table_styles(
     table: ElementRef,
     source: &str,
 ) -> std::collections::BTreeMap<String, crate::model::Evidence> {
+    let parsed = crate::rules::styles(table);
     TABLE_STYLES
         .iter()
         .filter_map(|key| {
-            let value = crate::rules::style(table, key).or_else(|| {
+            let value = parsed.get(key).map(str::to_owned).or_else(|| {
                 if matches!(*key, "margin-left" | "margin-right") {
                     return match (
                         table.value().attr("align")?.to_ascii_lowercase().as_str(),
@@ -133,9 +134,10 @@ pub fn cell_styles(
     cell: ElementRef,
     source: &str,
 ) -> std::collections::BTreeMap<String, crate::model::Evidence> {
+    let parsed = crate::rules::styles(cell);
     let mut styles = std::collections::BTreeMap::new();
     for property in CELL_STYLES {
-        let value = crate::rules::style(cell, property).or_else(|| {
+        let value = parsed.get(property).map(str::to_owned).or_else(|| {
             let attr = match *property {
                 "text-align" => "align",
                 "vertical-align" => "valign",
@@ -169,19 +171,21 @@ pub fn cell_styles(
 
 /// 根据当前 thead、tbody 或 tfoot 中剩余的行数计算跨行范围。
 pub fn row_span(cell: ElementRef, row: ElementRef) -> usize {
+    let Some(parsed) = cell
+        .value()
+        .attr("rowspan")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+    else {
+        return 1;
+    };
     let remaining = 1 + row
         .next_siblings()
         .filter_map(ElementRef::wrap)
         .filter(|node| node.value().name() == "tr")
         .count();
-    match cell
-        .value()
-        .attr("rowspan")
-        .and_then(|value| value.trim().parse::<usize>().ok())
-    {
-        Some(0) => remaining,
-        Some(value) => value.min(remaining).min(65534),
-        None => 1,
+    match parsed {
+        0 => remaining.min(1000),
+        value => value.min(remaining).min(1000),
     }
 }
 

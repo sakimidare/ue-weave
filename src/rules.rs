@@ -1,5 +1,5 @@
 use crate::model::Evidence;
-use scraper::{ElementRef, Selector};
+use scraper::ElementRef;
 use url::Url;
 
 pub fn evidence(value: serde_json::Value, confidence: &str, reason: &str, node: &str) -> Evidence {
@@ -29,12 +29,17 @@ pub fn style(el: ElementRef, key: &str) -> Option<String> {
         .and_then(|style| crate::css::property(style, key))
 }
 
+pub fn styles(el: ElementRef) -> crate::css::StyleMap {
+    el.value()
+        .attr("style")
+        .map(crate::css::StyleMap::parse)
+        .unwrap_or_default()
+}
+
 pub fn has_tag(el: ElementRef, name: &str) -> bool {
-    el.value().name() == name
-        || el
-            .select(&Selector::parse(name).expect("static selector"))
-            .next()
-            .is_some()
+    el.descendants()
+        .filter_map(ElementRef::wrap)
+        .any(|node| node.value().name() == name)
 }
 
 pub fn list_style(el: ElementRef) -> Option<String> {

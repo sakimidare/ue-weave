@@ -21,10 +21,13 @@ pub(crate) struct RunContext {
 impl RunContext {
     pub(crate) fn for_element(&self, element: ElementRef) -> Self {
         let name = element.value().name();
+        let styles = rules::styles(element);
+        let text_decoration = styles.get("text-decoration");
         Self {
             inline_kind: crate::model::InlineKind::from_tag(name).or(self.inline_kind),
-            bold: match rules::style(element, "font-weight")
-                .map(|v| v.to_ascii_lowercase())
+            bold: match styles
+                .get("font-weight")
+                .map(str::to_ascii_lowercase)
                 .as_deref()
             {
                 Some("normal" | "400" | "initial") => false,
@@ -32,8 +35,9 @@ impl RunContext {
                 Some("bold" | "bolder" | "600" | "700" | "800" | "900") => true,
                 _ => self.bold || matches!(name, "strong" | "b"),
             },
-            italic: match rules::style(element, "font-style")
-                .map(|v| v.to_ascii_lowercase())
+            italic: match styles
+                .get("font-style")
+                .map(str::to_ascii_lowercase)
                 .as_deref()
             {
                 Some("normal" | "initial") => false,
@@ -43,19 +47,20 @@ impl RunContext {
             },
             underline: self.underline
                 || name == "u"
-                || rules::style(element, "text-decoration")
-                    .is_some_and(|v| v.split_whitespace().any(|v| v == "underline")),
+                || text_decoration.is_some_and(|v| v.split_whitespace().any(|v| v == "underline")),
             strike: self.strike
                 || matches!(name, "s" | "strike" | "del")
-                || rules::style(element, "text-decoration")
+                || text_decoration
                     .is_some_and(|v| v.split_whitespace().any(|v| v == "line-through")),
             font_family: inherited_value(
-                rules::style(element, "font-family")
-                    .or_else(|| element.value().attr("face").map(str::to_string)),
+                styles
+                    .get("font-family")
+                    .or_else(|| element.value().attr("face"))
+                    .map(str::to_string),
                 &self.font_family,
             ),
             font_size: inherited_value(
-                rules::style(element, "font-size").or_else(|| {
+                styles.get("font-size").map(str::to_string).or_else(|| {
                     if name == "font" {
                         element
                             .value()
@@ -78,20 +83,26 @@ impl RunContext {
                 &self.font_size,
             ),
             color: inherited_value(
-                rules::style(element, "color")
-                    .or_else(|| element.value().attr("color").map(str::to_string)),
+                styles
+                    .get("color")
+                    .or_else(|| element.value().attr("color"))
+                    .map(str::to_string),
                 &self.color,
             ),
-            background_color: rules::style(element, "background-color")
-                .or_else(|| rules::style(element, "background"))
-                .or(self.background_color.clone()),
-            vertical_align: rules::style(element, "vertical-align")
+            background_color: styles
+                .get("background-color")
+                .or_else(|| styles.get("background"))
+                .map(str::to_string)
+                .or_else(|| self.background_color.clone()),
+            vertical_align: styles
+                .get("vertical-align")
+                .map(str::to_string)
                 .or_else(|| match name {
                     "sup" => Some("super".into()),
                     "sub" => Some("sub".into()),
                     _ => None,
                 })
-                .or(self.vertical_align.clone()),
+                .or_else(|| self.vertical_align.clone()),
             link: if name == "a" {
                 element
                     .value()

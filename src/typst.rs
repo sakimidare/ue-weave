@@ -92,7 +92,14 @@ fn run_typst(run: &Run) -> String {
         if !crate::safety::safe_url(src, true) {
             return String::new();
         }
-        if src.starts_with("http:") || src.starts_with("https:") || src.starts_with("//") {
+        if src.starts_with("//")
+            || src
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http:"))
+            || src
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:"))
+        {
             return format!("#link({})[图片]", quoted(src));
         }
         let mut options = String::new();
@@ -417,18 +424,26 @@ fn paragraph_typst(block: &Block, mut content: String) -> String {
 }
 
 fn table_typst(block: &Block) -> String {
+    const MAX_OCCUPIED_CELLS: usize = 100_000;
     let mut occupied = std::collections::HashSet::new();
     let mut cells = Vec::new();
     let mut columns = 0;
+    let total_rows = block.rows.len();
     for (y, row) in block.rows.iter().enumerate() {
         let mut x = 0;
+        let remaining_rows = (total_rows - y).max(1);
         for cell in row {
-            while (x..x + cell.colspan).any(|col| occupied.contains(&(col, y))) {
+            let colspan = cell.colspan.clamp(1, 1000);
+            let rowspan = cell.rowspan.clamp(1, remaining_rows);
+            while (x..x + colspan).any(|col| occupied.contains(&(col, y))) {
                 x += 1;
             }
-            for row in y..y + cell.rowspan {
-                for col in x..x + cell.colspan {
-                    occupied.insert((col, row));
+            let span_cells = colspan.saturating_mul(rowspan);
+            if occupied.len().saturating_add(span_cells) <= MAX_OCCUPIED_CELLS {
+                for row in y..y + rowspan {
+                    for col in x..x + colspan {
+                        occupied.insert((col, row));
+                    }
                 }
             }
             let mut content = crate::output_runs::render(&cell.runs, run_typst);
@@ -473,10 +488,9 @@ fn table_typst(block: &Block) -> String {
                 options.push_str(&format!(", inset: {inset}"));
             }
             cells.push(format!(
-                "table.cell(x: {x}, y: {y}, colspan: {}, rowspan: {}{options})[{content}]",
-                cell.colspan, cell.rowspan
+                "table.cell(x: {x}, y: {y}, colspan: {colspan}, rowspan: {rowspan}{options})[{content}]"
             ));
-            x += cell.colspan;
+            x += colspan;
             columns = columns.max(x);
         }
     }
@@ -689,5 +703,40 @@ mod tests {
                 .contains("undefined"));
         }
         assert!(crate::safety::safe_css("Undefined Sans"));
+    }
+
+    #[test]
+    fn uppercase_remote_image_scheme_and_large_spans_are_safe() {
+        let ir = crate::model::Ir {
+            blocks: vec![
+                crate::model::Block {
+                    kind: "paragraph".into(),
+                    runs: vec![crate::model::Run {
+                        image: Some("HTTPS://example.org/pic.png".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                crate::model::Block {
+                    kind: "table".into(),
+                    rows: vec![vec![crate::model::TableCell {
+                        styles: Default::default(),
+                        blocks: Vec::new(),
+                        header: false,
+                        colspan: 1000,
+                        rowspan: 1000,
+                        runs: vec![crate::model::Run {
+                            text: "A".into(),
+                            ..Default::default()
+                        }],
+                    }]],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let output = super::render(&ir);
+        assert!(output.contains("#link(\"HTTPS://example.org/pic.png\")[图片]"));
+        assert!(output.contains("colspan: 1000, rowspan: 1)"));
     }
 }

@@ -5,7 +5,18 @@ use crate::{
     rules,
 };
 use scraper::{ElementRef, Html, Node, Selector};
+use std::sync::LazyLock;
 use url::Url;
+
+static PDF_PLAYER_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".wp_pdf_player[pdfsrc]").unwrap());
+static LINK_SELECTOR: LazyLock<Selector> = LazyLock::new(|| Selector::parse("a").unwrap());
+static BASE_HREF_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("base[href]").unwrap());
+static TR_SELECTOR: LazyLock<Selector> = LazyLock::new(|| Selector::parse("tr").unwrap());
+static CELL_BLOCK_SELECTOR: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse("p,div,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,hr").unwrap()
+});
 
 fn collect_assets(
     root: ElementRef,
@@ -13,7 +24,7 @@ fn collect_assets(
     ir: &mut Ir,
     snapshot: &crate::snapshot::Snapshot,
 ) {
-    for element in root.select(&Selector::parse(".wp_pdf_player[pdfsrc]").unwrap()) {
+    for element in root.select(&PDF_PLAYER_SELECTOR) {
         if crate::media::hidden_asset(element) {
             continue;
         }
@@ -117,7 +128,7 @@ fn collect_assets(
             }));
         }
     }
-    for link in root.select(&Selector::parse("a").unwrap()) {
+    for link in root.select(&LINK_SELECTOR) {
         if crate::media::hidden_asset(link) {
             continue;
         }
@@ -197,10 +208,7 @@ pub fn parse(
         source,
         ..Default::default()
     };
-    if let Some(base) = document
-        .select(&Selector::parse("base[href]").unwrap())
-        .next()
-    {
+    if let Some(base) = document.select(&BASE_HREF_SELECTOR).next() {
         let Some(href) = base.value().attr("href") else {
             return Err(crate::error::RecoverError::Arguments(
                 "base 元素缺少 href 属性".into(),
@@ -257,10 +265,39 @@ fn is_container(tag: &str) -> bool {
     crate::tag_registry::container(tag)
 }
 
+fn block_descendant_ancestors(root: ElementRef) -> std::collections::HashSet<ego_tree::NodeId> {
+    let mut has_block = std::collections::HashSet::new();
+    for node in root.descendants().skip(1).filter_map(ElementRef::wrap) {
+        let name = node.value().name();
+        if !(is_content_block(name) || is_container(name)) {
+            continue;
+        }
+        for ancestor in node.ancestors() {
+            if ancestor.id() == root.id() || !has_block.insert(ancestor.id()) {
+                break;
+            }
+        }
+    }
+    has_block
+}
+
+fn preserves_whitespace(el: ElementRef) -> bool {
+    el.descendants().filter_map(ElementRef::wrap).any(|node| {
+        matches!(node.value().name(), "pre" | "code")
+            || rules::style(node, "white-space").is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "pre" | "pre-wrap" | "break-spaces"
+                )
+            })
+    })
+}
+
 fn collect_candidates<'a>(
     root: ElementRef<'a>,
     context: &RunContext,
     snapshot: &crate::snapshot::Snapshot,
+    has_block: &std::collections::HashSet<ego_tree::NodeId>,
     output: &mut Vec<BlockCandidate<'a>>,
 ) {
     let context = context.for_element(root);
@@ -299,20 +336,12 @@ fn collect_candidates<'a>(
             if is_content_block(name) || crate::attachment::embedded_pdf(element).is_some() {
                 flush(root, &mut pending, output);
                 output.push(BlockCandidate::Element(element));
-            } else if is_container(name)
-                || element
-                    .descendants()
-                    .skip(1)
-                    .filter_map(ElementRef::wrap)
-                    .any(|node| {
-                        is_content_block(node.value().name()) || is_container(node.value().name())
-                    })
-            {
+            } else if is_container(name) || has_block.contains(&element.id()) {
                 flush(root, &mut pending, output);
                 if element.children().next().is_none() && name == "div" {
                     output.push(BlockCandidate::Element(element));
                 } else {
-                    collect_candidates(element, &context, snapshot, output);
+                    collect_candidates(element, &context, snapshot, has_block, output);
                 }
             } else if matches!(name, "img" | "v:imagedata") {
                 if let Some(run) = image_run(element, &context, snapshot) {
@@ -348,10 +377,12 @@ fn parse_blocks(
         return;
     }
     let mut candidates = Vec::new();
+    let has_block = block_descendant_ancestors(root);
     collect_candidates(
         root,
         &inherited_context(root, base_url),
         snapshot,
+        &has_block,
         &mut candidates,
     );
     for candidate in candidates {
@@ -435,6 +466,7 @@ fn parse_blocks(
                 align: "unknown".into(),
                 raw_html: rules::raw(el),
                 source_nodes: vec![node],
+                preserve_whitespace: false,
                 level: None,
                 signature: None,
             });
@@ -443,7 +475,7 @@ fn parse_blocks(
         if name == "table" {
             let mut row_groups = Vec::new();
             let rows = el
-                .select(&Selector::parse("tr").unwrap())
+                .select(&TR_SELECTOR)
                 .filter(|row| {
                     row.ancestors()
                         .filter_map(ElementRef::wrap)
@@ -467,16 +499,7 @@ fn parse_blocks(
                         .filter(|cell| matches!(cell.value().name(), "td" | "th"))
                         .map(|cell| {
                             let mut child_ir = Ir::default();
-                            if cell
-                                .select(
-                                    &Selector::parse(
-                                        "p,div,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,hr",
-                                    )
-                                    .unwrap(),
-                                )
-                                .next()
-                                .is_some()
-                            {
+                            if cell.select(&CELL_BLOCK_SELECTOR).next().is_some() {
                                 parse_blocks(
                                     cell,
                                     base_url,
@@ -568,6 +591,7 @@ fn parse_blocks(
                 runs: vec![],
                 raw_html: rules::raw(el),
                 source_nodes: vec![node],
+                preserve_whitespace: false,
                 level: None,
                 signature: None,
             });
@@ -597,7 +621,8 @@ fn parse_blocks(
                 },
             ));
         }
-        let indent = if let Some(value) = rules::style(el, "text-indent") {
+        let el_styles = rules::styles(el);
+        let indent = if let Some(value) = el_styles.get("text-indent") {
             rules::evidence(
                 serde_json::json!(value),
                 "high",
@@ -625,7 +650,9 @@ fn parse_blocks(
                 &node,
             )
         };
-        let align = rules::style(el, "text-align")
+        let align = el_styles
+            .get("text-align")
+            .map(str::to_string)
             .or_else(|| el.value().attr("align").map(|value| value.to_string()))
             .or_else(|| (el.value().name() == "center").then(|| "center".into()))
             .or_else(|| {
@@ -776,7 +803,7 @@ fn parse_blocks(
             spacing: ["margin-top", "margin-bottom"]
                 .into_iter()
                 .filter_map(|property| {
-                    rules::style(el, property).map(|value| {
+                    el_styles.get(property).map(|value| {
                         (
                             property.to_string(),
                             rules::evidence(
@@ -801,6 +828,7 @@ fn parse_blocks(
             runs: block_runs,
             raw_html: rules::raw(el),
             source_nodes: vec![node],
+            preserve_whitespace: preserves_whitespace(el),
             level,
             signature,
         });

@@ -323,10 +323,7 @@ pub fn render(ir: &Ir) -> String {
         if ir.blocks[index].kind == "list_item" {
             let mut items = Vec::new();
             while index < ir.blocks.len() && ir.blocks[index].kind == "list_item" {
-                items.push(format!(
-                    "<li>{}</li>",
-                    crate::output_runs::render(&ir.blocks[index].runs, run_html)
-                ));
+                items.push(block_html(&ir.blocks[index]));
                 index += 1;
             }
             output.push(format!("<ul>{}</ul>", items.join("")));
@@ -389,6 +386,7 @@ mod tests {
                 }],
                 raw_html: String::new(),
                 source_nodes: vec!["p".into()],
+                preserve_whitespace: false,
                 level: None,
                 signature: None,
             }],
@@ -397,5 +395,31 @@ mod tests {
         let html = render(&ir);
         assert!(html.contains("<h2 data-inferred=\"text-indent\" style=\"text-align:center\">"));
         assert!(html.contains("<strong>标题</strong>"));
+    }
+
+    #[test]
+    fn top_level_list_item_preserves_value_and_children() {
+        let ir = Ir {
+            blocks: vec![Block {
+                kind: "list_item".into(),
+                list_value: Some(3),
+                runs: vec![Run {
+                    text: "主项".into(),
+                    ..Default::default()
+                }],
+                children: vec![Block {
+                    kind: "paragraph".into(),
+                    runs: vec![Run {
+                        text: "子段".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = render(&ir);
+        assert_eq!(html, "<ul><li value=\"3\">主项<p>子段</p></li></ul>");
     }
 }

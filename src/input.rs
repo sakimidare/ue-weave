@@ -1,6 +1,9 @@
 use crate::diagnostic::{Details, Diagnostic, WarningKind};
 use encoding_rs::{Encoding, UTF_8};
 use scraper::{Html, Selector};
+use std::sync::LazyLock;
+
+static META_SELECTOR: LazyLock<Selector> = LazyLock::new(|| Selector::parse("meta").unwrap());
 
 pub struct Input {
     pub bytes: Vec<u8>,
@@ -20,21 +23,20 @@ pub fn charset(content_type: &str) -> Option<String> {
 
 impl Input {
     pub fn decode(bytes: Vec<u8>, source: String, declared: Option<String>) -> Self {
-        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
-        let meta = Html::parse_document(&prefix);
         let label = declared.or_else(|| {
-            meta.select(&Selector::parse("meta").unwrap())
-                .find_map(|node| {
-                    node.value()
-                        .attr("charset")
-                        .map(str::to_string)
-                        .or_else(|| {
-                            node.value()
-                                .attr("http-equiv")
-                                .filter(|value| value.eq_ignore_ascii_case("content-type"))?;
-                            charset(node.value().attr("content")?)
-                        })
-                })
+            let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
+            let meta = Html::parse_document(&prefix);
+            meta.select(&META_SELECTOR).find_map(|node| {
+                node.value()
+                    .attr("charset")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        node.value()
+                            .attr("http-equiv")
+                            .filter(|value| value.eq_ignore_ascii_case("content-type"))?;
+                        charset(node.value().attr("content")?)
+                    })
+            })
         });
         let mut warnings = Vec::new();
         let encoding = Encoding::for_bom(&bytes)

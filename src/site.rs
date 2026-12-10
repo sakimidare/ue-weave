@@ -5,14 +5,25 @@ use crate::{
 };
 use scraper::{Html, Selector};
 use serde_json::{Map, Value};
+use std::sync::LazyLock;
 
 const CONTENT: &[&str] = &[".Article_Content", ".wp_articlecontent"];
 
+static ERROR_MSG_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".wp_error_msg").unwrap());
+static ARTICLE_CONTENT_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".Article_Content").unwrap());
+static WP_ARTICLE_CONTENT_SELECTOR: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".wp_articlecontent").unwrap());
+static RESOURCE_SELECTOR: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(
+        "img,a[href],iframe,video,audio,object,embed,svg,math,[sudyfile-attr],[pdfsrc],[src]",
+    )
+    .unwrap()
+});
+
 pub fn content_selector(document: &Html, requested: &str) -> Result<String> {
-    if let Some(node) = document
-        .select(&Selector::parse(".wp_error_msg").unwrap())
-        .next()
-    {
+    if let Some(node) = document.select(&ERROR_MSG_SELECTOR).next() {
         let message = rules::text(node).trim().to_owned();
         if ["校内", "权限", "登录", "访问受限"]
             .iter()
@@ -28,18 +39,16 @@ pub fn content_selector(document: &Html, requested: &str) -> Result<String> {
         check_empty(document, requested)?;
         return Ok(requested.into());
     }
-    let selector = CONTENT
-        .iter()
-        .find(|candidate| {
-            document
-                .select(&Selector::parse(candidate).unwrap())
-                .next()
-                .is_some()
-        })
-        .map(|value| (*value).to_owned())
-        .ok_or_else(|| RecoverError::ContentNotFound {
-            selector: CONTENT.join(" 或 "),
-        });
+    let selector = [
+        (".Article_Content", &*ARTICLE_CONTENT_SELECTOR),
+        (".wp_articlecontent", &*WP_ARTICLE_CONTENT_SELECTOR),
+    ]
+    .into_iter()
+    .find(|(_, sel)| document.select(sel).next().is_some())
+    .map(|(value, _)| value.to_owned())
+    .ok_or_else(|| RecoverError::ContentNotFound {
+        selector: CONTENT.join(" 或 "),
+    });
     match selector {
         Ok(selector) => {
             check_empty(document, &selector)?;
@@ -57,7 +66,7 @@ fn check_empty(document: &Html, selector: &str) -> Result<()> {
         let has_text = root
             .text()
             .any(|text| text.chars().any(|ch| !ch.is_whitespace()));
-        let has_resource = root.select(&Selector::parse("img,a[href],iframe,video,audio,object,embed,svg,math,[sudyfile-attr],[pdfsrc],[src]").unwrap()).next().is_some();
+        let has_resource = root.select(&RESOURCE_SELECTOR).next().is_some();
         if !has_text && !has_resource {
             return Err(RecoverError::EmptyContent {
                 selector: selector.into(),
@@ -70,13 +79,10 @@ fn check_empty(document: &Html, selector: &str) -> Result<()> {
 pub fn metadata(document: &Html) -> Map<String, Value> {
     let mut result = Map::new();
     let college_template = document
-        .select(&Selector::parse(".wp_articlecontent").unwrap())
+        .select(&WP_ARTICLE_CONTENT_SELECTOR)
         .next()
         .is_some()
-        && document
-            .select(&Selector::parse(".Article_Content").unwrap())
-            .next()
-            .is_none();
+        && document.select(&ARTICLE_CONTENT_SELECTOR).next().is_none();
     for (key, selectors, labels) in [
         ("title", &[".Article_Title", ".arti_title"][..], &[][..]),
         (

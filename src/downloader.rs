@@ -86,6 +86,7 @@ fn download_assets(
     }
     let mut errors = Vec::new();
     let mut downloaded: HashMap<String, StoredAsset> = HashMap::new();
+    let mut replacements: HashMap<String, String> = HashMap::new();
     let assets = if images {
         &mut ir.images
     } else {
@@ -155,18 +156,7 @@ fn download_assets(
                 attachment[format!("remote_{field}")] = url.clone().into();
                 attachment[field] = local.clone().into();
                 attachment["local_path"] = local.clone().into();
-                for block in &mut ir.blocks {
-                    block.visit_runs_mut(&mut |run| {
-                        let target = if images {
-                            &mut run.image
-                        } else {
-                            &mut run.link
-                        };
-                        if target.as_deref() == Some(&url) {
-                            *target = Some(local.clone());
-                        }
-                    });
-                }
+                replacements.insert(url, local);
             }
             Err(error) => errors.push(Diagnostic::new(
                 if images {
@@ -185,6 +175,20 @@ fn download_assets(
                     ..Default::default()
                 },
             )),
+        }
+    }
+    if !replacements.is_empty() {
+        for block in &mut ir.blocks {
+            block.visit_runs_mut(&mut |run| {
+                let target = if images {
+                    &mut run.image
+                } else {
+                    &mut run.link
+                };
+                if let Some(local) = target.as_deref().and_then(|url| replacements.get(url)) {
+                    *target = Some(local.clone());
+                }
+            });
         }
     }
     Ok(errors)

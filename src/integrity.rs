@@ -52,8 +52,7 @@ fn exclusions(root: ElementRef) -> Exclusions {
     result
 }
 
-fn visible_text(root: ElementRef) -> String {
-    let excluded = exclusions(root);
+fn visible_text(root: ElementRef, excluded: &Exclusions) -> String {
     let mut text = String::new();
     for node in root.descendants() {
         if excluded.skipped.contains(&node.id()) {
@@ -91,9 +90,12 @@ fn visible_text(root: ElementRef) -> String {
 }
 
 pub fn check(root: ElementRef, ir: &mut crate::model::Ir) {
-    let original = visible_text(root);
+    let root_excluded = exclusions(root);
+    let original = visible_text(root, &root_excluded);
     let output = Html::parse_fragment(&crate::renderer::render(ir));
-    let reconstructed = visible_text(output.root_element());
+    let output_root = output.root_element();
+    let output_excluded = exclusions(output_root);
+    let reconstructed = visible_text(output_root, &output_excluded);
     let matches = original == reconstructed;
     let evidence = serde_json::json!({
         "value": if matches {"matched"} else {"mismatch"},
@@ -144,8 +146,8 @@ pub fn check(root: ElementRef, ir: &mut crate::model::Ir) {
         .get("resolved_base_url")
         .and_then(serde_json::Value::as_str)
         .and_then(|value| url::Url::parse(value).ok());
-    let expected = resources(root, &base);
-    let actual = resources(output.root_element(), &base);
+    let expected = resources(root, &root_excluded, &base);
+    let actual = resources(output_root, &output_excluded, &base);
     let resources_match = expected == actual;
     ir.metadata.insert(
         "resource_integrity".into(),
@@ -172,10 +174,10 @@ pub fn check(root: ElementRef, ir: &mut crate::model::Ir) {
 
 fn resources(
     root: ElementRef,
+    excluded: &Exclusions,
     base: &Option<url::Url>,
 ) -> std::collections::BTreeMap<String, usize> {
     let mut result = std::collections::BTreeMap::new();
-    let excluded = exclusions(root);
     for node in root.descendants().filter_map(ElementRef::wrap) {
         if excluded.skipped.contains(&node.id()) || excluded.placeholder.contains(&node.id()) {
             continue;

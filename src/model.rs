@@ -138,6 +138,9 @@ pub struct Block {
     pub raw_html: String,
     #[serde(default)]
     pub source_nodes: Vec<String>,
+    /// 解析阶段标记：节点或后代含 pre/code 或 white-space: pre*，避免导出阶段重解析 HTML。
+    #[serde(skip)]
+    pub preserve_whitespace: bool,
 }
 
 /// 表格单元格及其合并范围、格式和内容。

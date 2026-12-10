@@ -1,4 +1,83 @@
 //! 解析内联 CSS 声明，原始写法保存在节点记录中。
+use std::collections::HashMap;
+
+/// 单元素内联样式的一次性解析结果，避免对同一 `style` 属性反复词法分析。
+#[derive(Default)]
+pub struct StyleMap {
+    explicit: HashMap<String, (String, bool)>,
+    alias: HashMap<String, (String, bool)>,
+}
+
+impl StyleMap {
+    pub fn parse(style: &str) -> Self {
+        let mut map = Self::default();
+        for declaration in declarations(style) {
+            let declaration = without_comments(declaration);
+            let Some((name, raw)) = declaration.split_once(':') else {
+                continue;
+            };
+            let (value, important) = value_priority(raw);
+            if value.is_empty() {
+                continue;
+            }
+            let name = name.trim();
+            let lower = name.to_ascii_lowercase();
+            insert_property(&mut map.explicit, &lower, value, important);
+            if let Some((property, mapped)) = crate::word::declaration(name, value) {
+                insert_property(&mut map.alias, property, &mapped, important);
+            }
+        }
+        map
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.explicit
+            .get(key)
+            .or_else(|| self.alias.get(key))
+            .map(|(value, _)| value.as_str())
+    }
+}
+
+fn set_slot(
+    map: &mut HashMap<String, (String, bool)>,
+    key: String,
+    value: String,
+    important: bool,
+) {
+    if map
+        .get(&key)
+        .is_none_or(|(_, previous)| !*previous || important)
+    {
+        map.insert(key, (value, important));
+    }
+}
+
+fn insert_property(
+    map: &mut HashMap<String, (String, bool)>,
+    name: &str,
+    value: &str,
+    important: bool,
+) {
+    set_slot(map, name.to_owned(), value.to_owned(), important);
+    if name == "margin" || name == "padding" {
+        if let Some([top, right, bottom, left]) = expand_box_shorthand(value) {
+            for (side, side_value) in [
+                ("top", top),
+                ("right", right),
+                ("bottom", bottom),
+                ("left", left),
+            ] {
+                set_slot(
+                    map,
+                    format!("{name}-{side}"),
+                    side_value.to_owned(),
+                    important,
+                );
+            }
+        }
+    }
+}
+
 pub fn declarations(input: &str) -> Vec<&str> {
     let mut result = Vec::new();
     let mut start = 0;
@@ -128,12 +207,7 @@ pub fn property(style: &str, key: &str) -> Option<String> {
     explicit.or(alias).map(|(value, _)| value)
 }
 
-fn box_shorthand(name: &str, value: &str, key: &str) -> Option<String> {
-    let name = name.to_ascii_lowercase();
-    if name != "margin" && name != "padding" {
-        return None;
-    }
-    let side = key.strip_prefix(&format!("{name}-"))?;
+fn expand_box_shorthand(value: &str) -> Option<[&str; 4]> {
     let mut depth = 0usize;
     let values: Vec<_> = value
         .split(|ch: char| {
@@ -146,33 +220,30 @@ fn box_shorthand(name: &str, value: &str, key: &str) -> Option<String> {
         })
         .filter(|v| !v.is_empty())
         .collect();
-    if values.is_empty() || values.len() > 4 {
+    match values.as_slice() {
+        [a] => Some([a, a, a, a]),
+        [v, h] => Some([v, h, v, h]),
+        [t, h, b] => Some([t, h, b, h]),
+        [t, r, b, l] => Some([t, r, b, l]),
+        _ => None,
+    }
+}
+
+fn box_shorthand(name: &str, value: &str, key: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    if name != "margin" && name != "padding" {
         return None;
     }
-    let index = match side {
-        "top" => 0,
-        "right" => {
-            if values.len() > 1 {
-                1
-            } else {
-                0
-            }
-        }
-        "bottom" => {
-            if values.len() > 2 {
-                2
-            } else {
-                0
-            }
-        }
-        "left" => match values.len() {
-            4 => 3,
-            2 | 3 => 1,
-            _ => 0,
-        },
+    let side = key.strip_prefix(&format!("{name}-"))?;
+    let [top, right, bottom, left] = expand_box_shorthand(value)?;
+    let selected = match side {
+        "top" => top,
+        "right" => right,
+        "bottom" => bottom,
+        "left" => left,
         _ => return None,
     };
-    Some(values[index].to_string())
+    Some(selected.to_string())
 }
 
 #[cfg(test)]
@@ -236,5 +307,33 @@ mod tests {
             super::property("font-family:'A; B'", "font-family").as_deref(),
             Some("'A; B'")
         );
+    }
+
+    #[test]
+    fn style_map_matches_property_for_shorthands_priority_and_comments() {
+        let style = "/* ; color:blue */ color: red !important; color: green; \
+            margin: 2px 4px !important; margin-top: 8px; padding: 1px 2px 3px 4px; \
+            font-family: 'A; B'";
+        let map = super::StyleMap::parse(style);
+        for key in [
+            "color",
+            "margin",
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+            "font-family",
+            "missing",
+        ] {
+            assert_eq!(
+                map.get(key),
+                super::property(style, key).as_deref(),
+                "{key}"
+            );
+        }
     }
 }

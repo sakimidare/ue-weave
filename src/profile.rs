@@ -371,25 +371,7 @@ fn trim_leading_spaces(block: &mut Block, changes: &mut Vec<Value>, record_chang
     if !matches!(block.kind.as_str(), "paragraph" | "heading" | "signature") {
         return;
     }
-    if block.runs.iter().any(|run| run.inline_kind.is_some()) {
-        return;
-    }
-    // 保留预格式化内容和行内代码。
-    let fragment = scraper::Html::parse_fragment(&block.raw_html);
-    if fragment
-        .tree
-        .nodes()
-        .filter_map(scraper::ElementRef::wrap)
-        .any(|el| {
-            matches!(el.value().name(), "pre" | "code")
-                || crate::rules::style(el, "white-space").is_some_and(|value| {
-                    matches!(
-                        value.trim().to_ascii_lowercase().as_str(),
-                        "pre" | "pre-wrap" | "break-spaces"
-                    )
-                })
-        })
-    {
+    if block.preserve_whitespace || block.runs.iter().any(|run| run.inline_kind.is_some()) {
         return;
     }
     let mut changed = false;

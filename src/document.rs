@@ -75,7 +75,7 @@ fn content(value: Value) -> Value {
     }
 }
 
-pub fn from_analysis(ir: &Ir) -> Value {
+fn build_document(ir: &Ir, include_original_nodes: bool) -> Value {
     let mut metadata = selected(&json!(ir.metadata), METADATA);
     if let Some(source) = &ir.source {
         metadata["url"] = json!(source);
@@ -85,7 +85,7 @@ pub fn from_analysis(ir: &Ir) -> Value {
         "metadata": metadata,
         "blocks": content(json!(ir.blocks)),
     });
-    if !ir.original_nodes.is_empty() {
+    if include_original_nodes && !ir.original_nodes.is_empty() {
         document["original_nodes"] = json!(ir.original_nodes);
     }
     for (key, assets) in [("images", &ir.images), ("attachments", &ir.attachments)] {
@@ -97,12 +97,13 @@ pub fn from_analysis(ir: &Ir) -> Value {
     document
 }
 
+pub fn from_analysis(ir: &Ir) -> Value {
+    build_document(ir, true)
+}
+
 /// 生成省略来源节点的正文，体积更小，仍可交给 `from_analysis` 的读取路径。
 pub fn from_analysis_compact(ir: &Ir) -> Value {
-    let mut document = from_analysis(ir);
-    if let Some(object) = document.as_object_mut() {
-        object.remove("original_nodes");
-    }
+    let mut document = build_document(ir, false);
     strip_sources(&mut document);
     document
 }
@@ -132,7 +133,13 @@ pub fn validate(value: &Value) -> crate::error::Result<()> {
             reason: "此字段不属于文章内容".into(),
         }
     }
-    fn blocks(value: &Value, path: &str) -> crate::error::Result<()> {
+    fn blocks(value: &Value, path: &str, depth: usize) -> crate::error::Result<()> {
+        if depth > 256 {
+            return Err(crate::error::RecoverError::InvalidIr {
+                field: path.into(),
+                reason: "正文 JSON 嵌套深度超过上限".into(),
+            });
+        }
         match value {
             Value::Object(object) => {
                 for (key, value) in object {
@@ -140,12 +147,12 @@ pub fn validate(value: &Value) -> crate::error::Result<()> {
                     if DIAGNOSTICS.contains(&key.as_str()) {
                         return Err(reject(path));
                     }
-                    blocks(value, &path)?;
+                    blocks(value, &path, depth + 1)?;
                 }
             }
             Value::Array(array) => {
                 for (i, value) in array.iter().enumerate() {
-                    blocks(value, &format!("{path}[{i}]"))?;
+                    blocks(value, &format!("{path}[{i}]"), depth + 1)?;
                 }
             }
             _ => {}
@@ -175,7 +182,7 @@ pub fn validate(value: &Value) -> crate::error::Result<()> {
             }
         }
     }
-    blocks(&value["blocks"], "blocks")?;
+    blocks(&value["blocks"], "blocks", 0)?;
     for key in ["images", "attachments"] {
         if let Some(assets) = value[key].as_array() {
             for (i, asset) in assets.iter().enumerate() {
@@ -194,8 +201,17 @@ pub fn validate(value: &Value) -> crate::error::Result<()> {
 
 // 将文章字段转换为渲染器使用的格式值表示。
 pub fn expand(value: &mut Value) {
+    expand_inner(value, 0);
+}
+
+fn expand_inner(value: &mut Value, depth: usize) {
+    if depth > 256 {
+        return;
+    }
     match value {
-        Value::Array(items) => items.iter_mut().for_each(expand),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| expand_inner(item, depth + 1)),
         Value::Object(object) => {
             for (key, value) in object.iter_mut() {
                 if matches!(
@@ -217,7 +233,7 @@ pub fn expand(value: &mut Value) {
                         }
                     }
                 } else {
-                    expand(value);
+                    expand_inner(value, depth + 1);
                 }
             }
             if object.contains_key("span") {
@@ -285,5 +301,19 @@ mod tests {
             assert!(restored.warnings.is_empty());
             assert_eq!(restored.original_nodes, analysis.original_nodes);
         }
+    }
+
+    #[test]
+    fn deeply_nested_blocks_are_rejected_without_stack_overflow() {
+        let mut nested = json!({"type": "paragraph", "runs": []});
+        for _ in 0..300 {
+            nested = json!({"type": "quote", "children": [nested]});
+        }
+        let doc = json!({
+            "schema": {"name": "ue-weave-ir", "version": 2},
+            "blocks": [nested],
+        });
+        let err = validate(&doc).unwrap_err();
+        assert_eq!(err.code(), "E0004");
     }
 }

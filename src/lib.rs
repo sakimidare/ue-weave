@@ -634,7 +634,7 @@ impl Article {
     /// 按指定选项一次生成三种文档，并返回导出阶段的格式变更。
     ///
     /// ```
-    /// use ue_weave::{Article, Options, OutputOptions, Profile};
+    /// use ue_weave::{Article, OutputOptions, ParseOptions, Profile};
     /// let article = Article::from_html("<div class='Article_Content'><p>正文</p></div>", ParseOptions::new())?;
     /// let document = article.to_document_with(OutputOptions {
     ///     include_metadata: Some(true),

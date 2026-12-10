@@ -71,10 +71,18 @@ pub fn from_value(mut value: Value, path: &Path) -> Result<Ir> {
         "blocks",
         0,
     )?;
-    let mut ir: Ir = serde_json::from_value(value).map_err(|source| RecoverError::ReadIr {
-        path: path.into(),
-        source,
-    })?;
+    let mut ir: Ir = match Ir::deserialize(&value) {
+        Ok(ir) => ir,
+        Err(source) => {
+            if let Some(blocks) = value.get("blocks") {
+                locate_invalid_block(blocks, "blocks")?;
+            }
+            return Err(RecoverError::ReadIr {
+                path: path.into(),
+                source,
+            });
+        }
+    };
     normalize(&mut ir.blocks);
     ir.tool = Tool::default();
     Ok(ir)
@@ -177,8 +185,34 @@ fn validate_blocks(value: &Value, path: &str, depth: usize) -> Result<()> {
                 ));
             }
         }
-        serde_json::from_value::<Block>(value.clone())
-            .map_err(|e| invalid(&path, &e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn locate_invalid_block(value: &Value, path: &str) -> Result<()> {
+    let Some(blocks) = value.as_array() else {
+        return Ok(());
+    };
+    for (i, block) in blocks.iter().enumerate() {
+        let block_path = format!("{path}[{i}]");
+        if let Some(children) = block.get("children") {
+            locate_invalid_block(children, &format!("{block_path}.children"))?;
+        }
+        if let Some(rows) = block.get("rows").and_then(Value::as_array) {
+            for (r, row) in rows.iter().enumerate() {
+                if let Some(cells) = row.as_array() {
+                    for (c, cell) in cells.iter().enumerate() {
+                        if let Some(cell_blocks) = cell.get("blocks") {
+                            locate_invalid_block(
+                                cell_blocks,
+                                &format!("{block_path}.rows[{r}][{c}].blocks"),
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        Block::deserialize(block).map_err(|e| invalid(&block_path, &e.to_string()))?;
     }
     Ok(())
 }
