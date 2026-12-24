@@ -45,6 +45,9 @@ pub struct Settings {
     pub trim_leading_spaces: bool,
     pub drop_empty_paragraphs: bool,
     pub native_markdown: bool,
+    pub strip_table_borders: bool,
+    pub flatten_complex_tables: bool,
+    pub strip_inline_html: bool,
 }
 
 #[derive(clap::Args, Default)]
@@ -107,6 +110,15 @@ pub struct Overrides {
     /// 简单列表和表格优先使用原生 Markdown。
     #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true", value_name="BOOL", hide_possible_values=true)]
     pub(crate) native_markdown: Option<bool>,
+    /// 移除表格和单元格边框样式。
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true", value_name="BOOL", hide_possible_values=true)]
+    pub(crate) strip_table_borders: Option<bool>,
+    /// 将合并单元格等复杂表格展平为 GFM 表格。
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true", value_name="BOOL", hide_possible_values=true)]
+    pub(crate) flatten_complex_tables: Option<bool>,
+    /// 避免在 Markdown 导出中回退到内嵌 HTML 标签。
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true", value_name="BOOL", hide_possible_values=true)]
+    pub(crate) strip_inline_html: Option<bool>,
 }
 
 impl Profile {
@@ -178,7 +190,10 @@ impl Overrides {
             strip_paragraph_spacing,
             strip_table_dimensions,
             strip_cell_padding,
-            strip_image_dimensions
+            strip_image_dimensions,
+            strip_table_borders,
+            flatten_complex_tables,
+            strip_inline_html
         );
         settings
     }
@@ -323,6 +338,19 @@ fn transform(
         if settings.strip_background_color {
             block.table_styles.remove("background-color");
         }
+        if settings.strip_table_borders {
+            for property in [
+                "border",
+                "border-top",
+                "border-right",
+                "border-bottom",
+                "border-left",
+                "border-collapse",
+                "border-spacing",
+            ] {
+                block.table_styles.remove(property);
+            }
+        }
         transform(&mut block.children, settings, changes, record_changes);
         for cell in block.rows.iter_mut().flatten() {
             if settings.strip_table_dimensions {
@@ -342,6 +370,19 @@ fn transform(
             }
             if settings.strip_background_color {
                 cell.styles.remove("background-color");
+            }
+            if settings.strip_table_borders {
+                for property in [
+                    "border",
+                    "border-top",
+                    "border-right",
+                    "border-bottom",
+                    "border-left",
+                    "border-collapse",
+                    "border-spacing",
+                ] {
+                    cell.styles.remove(property);
+                }
             }
             if settings.strip_alignment {
                 cell.styles.remove("text-align");

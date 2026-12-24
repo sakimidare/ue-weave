@@ -84,7 +84,7 @@ pub fn render(ir: &Ir, settings: Settings, options: &Options) -> Documents {
     }
     if options.formats.contains(&Format::Markdown) {
         documents.markdown.push_str(&if settings.native_markdown {
-            markdown::render_editable(ir)
+            markdown::render_editable_with(ir, settings)
         } else {
             markdown::render(ir)
         });

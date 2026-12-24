@@ -187,6 +187,12 @@ pub struct OutputOptions {
     pub drop_empty_paragraphs: Option<bool>,
     /// 简单列表和表格优先使用原生 Markdown。
     pub native_markdown: Option<bool>,
+    /// 移除表格和单元格边框样式。
+    pub strip_table_borders: Option<bool>,
+    /// 将合并单元格、混合表头等复杂表格展平为 GFM 表格（适合 RAG / 检索）。
+    pub flatten_complex_tables: Option<bool>,
+    /// 避免在 Markdown 导出中输出 `<br>`、`<u>`、`<strong>`、`<sup>` 等内嵌 HTML 标签。
+    pub strip_inline_html: Option<bool>,
 }
 
 impl OutputOptions {
@@ -219,6 +225,9 @@ impl OutputOptions {
             trim_leading_spaces: self.trim_leading_spaces,
             drop_empty_paragraphs: self.drop_empty_paragraphs,
             native_markdown: self.native_markdown,
+            strip_table_borders: self.strip_table_borders,
+            flatten_complex_tables: self.flatten_complex_tables,
+            strip_inline_html: self.strip_inline_html,
         }
         .resolve(self.profile)
     }
@@ -737,5 +746,60 @@ impl Error {
     /// 返回稳定的错误编号，可用命令行 --explain 查询。
     pub fn code(&self) -> &'static str {
         self.0.code()
+    }
+}
+
+#[cfg(test)]
+mod rag_markdown_tests {
+    use super::*;
+
+    #[test]
+    fn rag_options_strip_all_html_from_complex_table_and_inline_markup() {
+        let html = r#"<div class="Article_Content">
+            <p><u>[附件\.pdf](https://jwc.seu.edu.cn/a.pdf)</u><br><strong> 重点 </strong>说明</p>
+            <table border="1" style="border-collapse:collapse">
+                <colgroup><col width="80"><col width="120"><col width="120"></colgroup>
+                <tr>
+                    <td rowspan="2" style="border-bottom:1px solid windowtext"><p>学院</p></td>
+                    <td colspan="2" style="border-left:1px solid windowtext"><p>名额</p></td>
+                </tr>
+                <tr>
+                    <td style="border-top:none">A</td>
+                    <td>B<br>补充</td>
+                </tr>
+                <tr>
+                    <td style="border-bottom:1px solid windowtext">计算机</td>
+                    <td>10</td>
+                    <td>20</td>
+                </tr>
+            </table>
+        </div>"#;
+        let article = Article::from_html(
+            html,
+            ParseOptions::new()
+                .selector(".Article_Content")
+                .source("https://jwc.seu.edu.cn/test")
+                .infer(true),
+        )
+        .unwrap();
+        let md = article.to_markdown_with(OutputOptions {
+            profile: Profile::Aggressive,
+            strip_image_dimensions: Some(true),
+            strip_table_borders: Some(true),
+            flatten_complex_tables: Some(true),
+            strip_inline_html: Some(true),
+            ..OutputOptions::default()
+        });
+        for forbidden in [
+            "<table", "<tbody", "<colgroup", "<col", "<tr", "<td", "<th", "<p>", "</p>", "<br",
+            "<u>", "</u>", "<strong>", "</strong>", "style=", "rowspan=", "colspan=",
+        ] {
+            assert!(!md.contains(forbidden), "unexpected {forbidden} in:\n{md}");
+        }
+        assert!(md.contains("| 学院 | 名额 |  |"), "missing header:\n{md}");
+        assert!(md.contains("| --- | --- | --- |"), "missing separator:\n{md}");
+        assert!(md.contains("| 学院 | A | B 补充 |"), "missing spanned row:\n{md}");
+        assert!(md.contains("| 计算机 | 10 | 20 |"), "missing data row:\n{md}");
+        assert!(md.contains("**重点**"), "expected markdown bold:\n{md}");
     }
 }
